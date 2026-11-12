@@ -11,6 +11,9 @@ const MODEL_MAP: Record<string, string> = {
 const TERMINAL_SUCCESS = new Set(["completed", "succeeded"]);
 const TERMINAL_FAILURE = new Set(["failed", "cancelled", "canceled"]);
 
+// Per-operation deadline. Each signal stays active through the body read.
+const REQUEST_TIMEOUT_MS = 60_000;
+
 export const AtlasCloudProvider: Provider = {
   name: "atlas-cloud",
 
@@ -48,28 +51,31 @@ export const AtlasCloudProvider: Provider = {
       throw new ProviderError("atlas-cloud", modelId, `unsupported model ${modelId}`);
     }
 
-    const submit = await fetch(`${CONFIG.atlasCloudBaseUrl}/api/v1/model/generateImage`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "User-Agent": "prompt-to-asset/atlas-cloud-provider"
-      },
-      body: JSON.stringify({
-        model: atlasModel,
-        prompt: req.prompt,
-        aspect_ratio: aspectRatioOf(req.width, req.height),
-        resolution: "1k",
-        seed: req.seed
-      })
+    const submitted = await bounded<AtlasResponse>(modelId, "submit", async (signal) => {
+      const submit = await fetch(`${CONFIG.atlasCloudBaseUrl}/api/v1/model/generateImage`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          "User-Agent": "prompt-to-asset/atlas-cloud-provider"
+        },
+        body: JSON.stringify({
+          model: atlasModel,
+          prompt: req.prompt,
+          aspect_ratio: aspectRatioOf(req.width, req.height),
+          resolution: "1k",
+          seed: req.seed
+        }),
+        signal
+      });
+
+      if (!submit.ok) {
+        const detail = redact(await submit.text()).slice(0, 500);
+        throw new ProviderError("atlas-cloud", modelId, `submit HTTP ${submit.status}: ${detail}`);
+      }
+
+      return (await submit.json()) as AtlasResponse;
     });
-
-    if (!submit.ok) {
-      const detail = redact(await submit.text()).slice(0, 500);
-      throw new ProviderError("atlas-cloud", modelId, `submit HTTP ${submit.status}: ${detail}`);
-    }
-
-    const submitted = (await submit.json()) as AtlasResponse;
     const predictionId = submitted.data?.id;
     if (!predictionId) {
       throw new ProviderError("atlas-cloud", modelId, "submit response did not include data.id");
@@ -88,20 +94,23 @@ export const AtlasCloudProvider: Provider = {
       }
       if (attempt > 0) await sleep(3000);
 
-      const poll = await fetch(
-        `${CONFIG.atlasCloudBaseUrl}/api/v1/model/prediction/${encodeURIComponent(predictionId)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "User-Agent": "prompt-to-asset/atlas-cloud-provider"
+      prediction = await bounded<AtlasResponse>(modelId, "poll", async (signal) => {
+        const poll = await fetch(
+          `${CONFIG.atlasCloudBaseUrl}/api/v1/model/prediction/${encodeURIComponent(predictionId)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "User-Agent": "prompt-to-asset/atlas-cloud-provider"
+            },
+            signal
           }
+        );
+        if (!poll.ok) {
+          const detail = redact(await poll.text()).slice(0, 500);
+          throw new ProviderError("atlas-cloud", modelId, `poll HTTP ${poll.status}: ${detail}`);
         }
-      );
-      if (!poll.ok) {
-        const detail = redact(await poll.text()).slice(0, 500);
-        throw new ProviderError("atlas-cloud", modelId, `poll HTTP ${poll.status}: ${detail}`);
-      }
-      prediction = (await poll.json()) as AtlasResponse;
+        return (await poll.json()) as AtlasResponse;
+      });
     }
 
     const status = prediction.data?.status?.toLowerCase();
@@ -113,14 +122,20 @@ export const AtlasCloudProvider: Provider = {
       throw new ProviderError("atlas-cloud", modelId, "completed prediction has no output URL");
     }
 
-    const output = await fetch(outputUrl);
-    if (!output.ok) {
-      throw new ProviderError("atlas-cloud", modelId, `output download HTTP ${output.status}`);
-    }
+    const { image, contentType } = await bounded(modelId, "output download", async (signal) => {
+      const output = await fetch(outputUrl, { signal });
+      if (!output.ok) {
+        throw new ProviderError("atlas-cloud", modelId, `output download HTTP ${output.status}`);
+      }
+      return {
+        image: Buffer.from(await output.arrayBuffer()),
+        contentType: output.headers.get("content-type")
+      };
+    });
 
     return {
-      image: Buffer.from(await output.arrayBuffer()),
-      format: formatOf(output.headers.get("content-type"), req.output_format),
+      image,
+      format: formatOf(contentType, req.output_format),
       model: modelId,
       seed: req.seed,
       raw_response: prediction,
@@ -153,8 +168,28 @@ function formatOf(
 ): GenerateResult["format"] {
   if (contentType?.includes("webp")) return "webp";
   if (contentType?.includes("jpeg") || contentType?.includes("jpg")) return "jpeg";
+  if (contentType?.includes("png")) return "png";
   if (requested === "webp") return "webp";
   return "png";
+}
+
+async function bounded<T>(
+  modelId: string,
+  label: string,
+  run: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  try {
+    return await run(AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+  } catch (error) {
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      throw new ProviderError(
+        "atlas-cloud",
+        modelId,
+        `${label} timed out after ${REQUEST_TIMEOUT_MS}ms`
+      );
+    }
+    throw error;
+  }
 }
 
 function sleep(ms: number): Promise<void> {

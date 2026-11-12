@@ -219,7 +219,7 @@
       "ref_image_support": false,
       "dialect": "prose",
       "mode": "text-to-image",
-      "api": "REST",
+      "api": "REST-async",
       "paste_only": false,
       "canonical_api_id": "google/nano-banana-2-lite/text-to-image-developer",
       "strengths": [
