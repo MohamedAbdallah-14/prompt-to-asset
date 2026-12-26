@@ -20,6 +20,7 @@ Turn one brief into app icons, favicons, OG images, logos, splash screens, SVG, 
   <a href="https://glama.ai/mcp/servers/MohamedAbdallah-14/prompt-to-asset"><img alt="Glama score" src="https://glama.ai/mcp/servers/MohamedAbdallah-14/prompt-to-asset/badges/score.svg"/></a>
   <a href="#30-second-start"><img alt="zero-key" src="https://img.shields.io/badge/zero--key-ready-16a34a.svg?style=flat"/></a>
   <a href="https://github.com/MohamedAbdallah-14/prompt-to-asset/stargazers"><img alt="stars" src="https://img.shields.io/github/stars/MohamedAbdallah-14/prompt-to-asset?style=flat&color=f59e0b&logo=github"/></a>
+  <a href="https://www.tensorblock.co/mcp/servers/github-mohamedabdallah-14-prompt-to-asset-b49d1e26"><img src="https://mcp-index.tensorblock.co/v1/servers/github-mohamedabdallah-14-prompt-to-asset-b49d1e26/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
 <p>
